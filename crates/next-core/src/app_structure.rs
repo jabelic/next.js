@@ -332,12 +332,13 @@ pub async fn find_app_dir(project_path: FileSystemPath) -> Result<Vc<OptionAppDi
 async fn get_directory_tree(
     dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
+    layer_only: bool,
 ) -> Result<Vc<DirectoryTree>> {
     let span = tracing::info_span!(
         "read app directory tree",
         name = display(dir.to_string_ref().await?)
     );
-    get_directory_tree_internal(dir, page_extensions)
+    get_directory_tree_internal(dir, page_extensions, layer_only)
         .instrument(span)
         .await
 }
@@ -345,6 +346,7 @@ async fn get_directory_tree(
 async fn get_directory_tree_internal(
     dir: FileSystemPath,
     page_extensions: Vc<Vec<RcStr>>,
+    layer_only: bool,
 ) -> Result<Vc<DirectoryTree>> {
     // DETERMINISM: Entries are sorted by full name below before selecting modules and metadata.
     let DirectoryContent::Entries(entries) = &*dir.read_dir().await? else {
@@ -387,6 +389,7 @@ async fn get_directory_tree_internal(
                     match stem {
                         "page" => modules.page = Some(file.clone()),
                         "layout" => modules.layout = Some(file.clone()),
+                        _ if layer_only => continue,
                         "error" => modules.error = Some(file.clone()),
                         "global-error" => modules.global_error = Some(file.clone()),
                         "global-not-found" => modules.global_not_found = Some(file.clone()),
@@ -410,6 +413,10 @@ async fn get_directory_tree_internal(
                         },
                         _ => {}
                     }
+                }
+
+                if layer_only {
+                    continue;
                 }
 
                 let Some(MetadataFileMatch {
@@ -461,9 +468,18 @@ async fn get_directory_tree_internal(
             DirectoryEntry::Directory(dir)
                 // appDir ignores paths starting with an underscore
                 if !basename.starts_with('_') => {
-                    let result = get_directory_tree(dir.clone(), page_extensions)
+                    let result = get_directory_tree(dir.clone(), page_extensions, layer_only)
                         .to_resolved()
                         .await?;
+                    if layer_only {
+                        let tree = result.await?;
+                        if tree.subdirectories.is_empty()
+                            && tree.modules.layout.is_none()
+                            && tree.modules.page.is_none()
+                        {
+                            continue;
+                        }
+                    }
                     subdirectories.insert(basename.clone(), result);
                 }
             // TODO(WEB-952) handle symlinks in app dir
@@ -963,9 +979,61 @@ fn add_app_metadata_route(
     }
 }
 
+// Compose directory segments before generating URLs so route groups and slots
+// retain their identity. Keep each selected module's original FileSystemPath.
+#[turbo_tasks::function]
+async fn merge_app_layer_tree(
+    primary: ResolvedVc<DirectoryTree>,
+    layer: ResolvedVc<DirectoryTree>,
+) -> Result<Vc<DirectoryTree>> {
+    let primary = primary.await?;
+    let layer = layer.await?;
+    let mut modules = primary.modules.clone();
+    if modules.page.is_none() {
+        modules.page.clone_from(&layer.modules.page);
+    }
+    if modules.layout.is_none() {
+        modules.layout.clone_from(&layer.modules.layout);
+    }
+    let mut subdirectories = primary.subdirectories.clone();
+    for (name, &child) in &layer.subdirectories {
+        let merged = match subdirectories.get(name) {
+            Some(&existing) => {
+                merge_app_layer_tree(*existing, *child)
+                    .to_resolved()
+                    .await?
+            }
+            None => child,
+        };
+        subdirectories.insert(name.clone(), merged);
+    }
+    Ok(DirectoryTree {
+        subdirectories,
+        modules,
+    }
+    .cell())
+}
+
+#[turbo_tasks::function]
+async fn get_layered_directory_tree(
+    app_dir: FileSystemPath,
+    layer_dirs: Vc<Vec<RcStr>>,
+    page_extensions: Vc<Vec<RcStr>>,
+) -> Result<Vc<DirectoryTree>> {
+    let mut tree = get_directory_tree(app_dir.clone(), page_extensions, false);
+    // The config serializer supplies paths relative to the host's app directory.
+    for layer in &*layer_dirs.await? {
+        let layer_dir = app_dir.join(layer)?;
+        let layer = get_directory_tree(layer_dir, page_extensions, true);
+        tree = merge_app_layer_tree(tree, layer);
+    }
+    Ok(tree)
+}
+
 #[turbo_tasks::function]
 pub fn get_entrypoints(
     app_dir: FileSystemPath,
+    layer_dirs: Vc<Vec<RcStr>>,
     page_extensions: Vc<Vec<RcStr>>,
     is_global_not_found_enabled: Vc<bool>,
     explicit_parallel_route_children: Vc<bool>,
@@ -974,7 +1042,7 @@ pub fn get_entrypoints(
 ) -> Vc<Entrypoints> {
     directory_tree_to_entrypoints(
         app_dir.clone(),
-        get_directory_tree(app_dir.clone(), page_extensions),
+        get_layered_directory_tree(app_dir.clone(), layer_dirs, page_extensions),
         get_global_metadata(app_dir, page_extensions),
         is_global_not_found_enabled,
         explicit_parallel_route_children,

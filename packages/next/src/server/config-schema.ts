@@ -197,6 +197,7 @@ const zTurbopackConfig: zod.ZodType<TurbopackOptions> = z.strictObject({
 })
 
 export const experimentalSchema = {
+  appLayers: z.array(z.string().min(1)).optional(),
   agentUpgrade: z
     .union([
       z.enum(['security', 'latest', 'experimental-future']),

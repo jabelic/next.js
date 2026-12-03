@@ -1,6 +1,8 @@
 import type { NextConfigComplete } from '../server/config-shared'
 import type { PageStaticInfo } from './analysis/get-page-static-info'
-import { join, dirname } from 'path'
+import { join, dirname, isAbsolute, posix } from 'path'
+import { APP_DIR_ALIAS } from '../lib/constants'
+import type { MappedPages } from './build-context'
 import fs from 'fs'
 import type { __ApiPreviewProps } from '../server/api-utils'
 import { reduceAppConfig, isAppBuiltinPage } from './utils'
@@ -23,6 +25,7 @@ export async function getStaticInfoIncludingLayouts({
   config: nextConfig,
   isDev,
   page,
+  appLayouts,
 }: {
   isInsideAppDir: boolean
   pageExtensions: PageExtensions
@@ -31,6 +34,7 @@ export async function getStaticInfoIncludingLayouts({
   config: NextConfigComplete
   isDev: boolean
   page: string
+  appLayouts?: MappedPages
 }): Promise<Omit<PageStaticInfo, 'config'>> {
   // TODO: sync types for pages: PAGE_TYPES, ROUTER_TYPE, 'app' | 'pages', etc.
   const pageType = isInsideAppDir ? PAGE_TYPES.APP : PAGE_TYPES.PAGES
@@ -62,20 +66,35 @@ export async function getStaticInfoIncludingLayouts({
   // inherit from layout files only if it's a page route and not a builtin page
   if (isAppPageRoute(page) && !isAppBuiltinPage(pageFilePath)) {
     const layoutFiles = []
-    const potentialLayoutFiles = pageExtensions.map((ext) => 'layout.' + ext)
-    let dir = dirname(pageFilePath)
-
-    // Uses startsWith to not include directories further up.
-    while (dir.startsWith(appDir)) {
-      for (const potentialLayoutFile of potentialLayoutFiles) {
-        const layoutFile = join(dir, potentialLayoutFile)
-        if (!fs.existsSync(layoutFile)) {
-          continue
+    if (appLayouts) {
+      let segment = posix.dirname(page)
+      while (true) {
+        const layout = appLayouts[posix.join(segment, 'layout')]
+        if (layout) {
+          layoutFiles.push(
+            isAbsolute(layout)
+              ? layout
+              : join(appDir, layout.slice(APP_DIR_ALIAS.length))
+          )
         }
-        layoutFiles.push(layoutFile)
+        if (segment === '/' || segment === '.') break
+        segment = posix.dirname(segment)
       }
-      // Walk up the directory tree
-      dir = join(dir, '..')
+    } else {
+      const potentialLayoutFiles = pageExtensions.map((ext) => 'layout.' + ext)
+      let dir = dirname(pageFilePath)
+
+      // Uses startsWith to not include directories further up.
+      while (dir.startsWith(appDir)) {
+        for (const potentialLayoutFile of potentialLayoutFiles) {
+          const layoutFile = join(dir, potentialLayoutFile)
+          if (!fs.existsSync(layoutFile)) {
+            continue
+          }
+          layoutFiles.push(layoutFile)
+        }
+        dir = join(dir, '..')
+      }
     }
 
     for (const layoutFile of layoutFiles) {

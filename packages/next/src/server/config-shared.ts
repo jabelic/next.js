@@ -524,6 +524,11 @@ export interface DeprecatedConfig {
 }
 
 export interface ExperimentalConfig {
+  /**
+   * Ordered package names or relative directories that provide App Router
+   * pages and layouts. The application's files take precedence.
+   */
+  appLayers?: string[]
   /** Enable native Go route handlers and proxies. Requires Turbopack. */
   goRoutes?: boolean
   /**
