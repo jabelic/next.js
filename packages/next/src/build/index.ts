@@ -47,6 +47,7 @@ import {
 } from '../lib/constants'
 import { FileType, fileExists } from '../lib/file-exists'
 import { findPagesDir } from '../lib/find-pages-dir'
+import { resolveAppLayerDirs } from '../lib/app-layers'
 import loadCustomRoutes, {
   normalizeRouteRegex,
 } from '../lib/load-custom-routes'
@@ -1476,6 +1477,12 @@ export default async function build(
 
       const publicDir = path.join(dir, 'public')
       const { pagesDir, appDir } = findPagesDir(dir)
+      const appLayerDirs = resolveAppLayerDirs(
+        config,
+        dir,
+        appDir,
+        bundler === Bundler.Turbopack
+      )
 
       if (pagesDir && appDir) {
         appType = 'hybrid'
@@ -1660,6 +1667,7 @@ export default async function build(
         .traceAsyncFn(() =>
           discoverRoutes({
             appDir,
+            appLayerDirs,
             pagesDir,
             pageExtensions: config.pageExtensions,
             isDev: false,
@@ -2702,12 +2710,17 @@ export default async function build(
                   }
                 }
 
-                const pageFilePath = isAppBuiltinPage(pagePath)
-                  ? pagePath
-                  : path.join(
-                      (pageType === 'pages' ? pagesDir : appDir) || '',
-                      pagePath
-                    )
+                const pageFilePath =
+                  isAppBuiltinPage(pagePath) ||
+                  (appLayerDirs.length > 0 &&
+                    originalAppPath !== undefined &&
+                    path.isAbsolute(mappedAppPages![originalAppPath]) &&
+                    path.isAbsolute(pagePath))
+                    ? pagePath
+                    : path.join(
+                        (pageType === 'pages' ? pagesDir : appDir) || '',
+                        pagePath
+                      )
 
                 const isInsideAppDir = pageType === 'app'
                 const staticInfo = pagePath
@@ -2718,6 +2731,10 @@ export default async function build(
                       appDir,
                       config,
                       isDev: false,
+                      appLayouts:
+                        appLayerDirs.length > 0
+                          ? discovery.mappedAppLayouts
+                          : undefined,
                       // If this route is an App Router page route, inherit the
                       // route segment configs (e.g. `runtime`) from the layout by
                       // passing the `originalAppPath`, which should end with `/page`.

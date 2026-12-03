@@ -129,6 +129,12 @@ import { ensureLeadingSlash } from '../../../shared/lib/page-path/ensure-leading
 import { Lockfile, type DevServerInfo } from '../../../build/lockfile'
 import { deobfuscateText } from '../../../shared/lib/magic-identifier'
 import { RouteKind } from '../../route-kind'
+import {
+  appLayerFileKey,
+  collectInheritedAppLayerFiles,
+  pathIsWithin,
+  resolveAppLayerDirs,
+} from '../../../lib/app-layers'
 
 export type SetupOpts = {
   renderServer: LazyRenderServerInstance
@@ -238,6 +244,12 @@ async function startWatcher(
 ) {
   const { nextConfig, appDir, pagesDir, dir, resetFetch } = opts
   const { useFileSystemPublicRoutes } = nextConfig
+  const appLayerDirs = resolveAppLayerDirs(
+    nextConfig,
+    dir,
+    appDir,
+    !!opts.turbo
+  )
 
   const distDir = path.join(opts.dir, opts.nextConfig.distDir)
 
@@ -427,7 +439,7 @@ async function startWatcher(
   let hasComputedSortedRoutes = false
 
   const pages = pagesDir ? [pagesDir] : []
-  const app = appDir ? [appDir] : []
+  const app = appDir ? [appDir, ...appLayerDirs] : []
   const directories = [...pages, ...app]
 
   // Snapshot the route directories before watching starts. Watchpack can report
@@ -581,10 +593,48 @@ async function startWatcher(
         sortByPageExts(nextConfig.pageExtensions)
       )
 
+      const inheritedFiles =
+        appDir && appLayerDirs.length > 0
+          ? collectInheritedAppLayerFiles(
+              sortedKnownFiles
+                .filter(
+                  (file) =>
+                    pathIsWithin(appDir, file) &&
+                    appLayerFileKey(
+                      path.relative(appDir, file),
+                      nextConfig.pageExtensions
+                    ) &&
+                    fs.existsSync(file)
+                )
+                .map((file) => path.relative(appDir, file)),
+              appLayerDirs.map((layer) => [
+                layer,
+                sortedKnownFiles
+                  .filter(
+                    (file) =>
+                      pathIsWithin(layer, file) &&
+                      appLayerFileKey(
+                        path.relative(layer, file),
+                        nextConfig.pageExtensions
+                      ) &&
+                      fs.existsSync(file)
+                  )
+                  .map((file) => path.relative(layer, file)),
+              ]),
+              nextConfig.pageExtensions
+            )
+          : undefined
+
       let proxyFilePath: string | undefined
       let middlewareFilePath: string | undefined
 
       for (const fileName of sortedKnownFiles) {
+        if (
+          appLayerDirs.some((layer) => pathIsWithin(layer, fileName)) &&
+          !inheritedFiles?.has(fileName)
+        ) {
+          continue
+        }
         if (
           !files.includes(fileName) &&
           !directories.some((d) => fileName.startsWith(d))
@@ -685,10 +735,11 @@ async function startWatcher(
           }
         }
 
+        const sourceAppDir = inheritedFiles?.get(fileName)?.dir ?? appDir
         const isAppPath = Boolean(
-          appDir &&
+          sourceAppDir &&
             normalizePathSep(fileName).startsWith(
-              normalizePathSep(appDir) + '/'
+              normalizePathSep(sourceAppDir) + '/'
             )
         )
         const isPagePath = Boolean(
@@ -775,7 +826,7 @@ async function startWatcher(
         devPageFiles.add(fileName)
 
         let pageName = absolutePathToPage(fileName, {
-          dir: isAppPath ? appDir! : pagesDir!,
+          dir: isAppPath ? sourceAppDir! : pagesDir!,
           extensions:
             fileName.endsWith('route.go') && isAppPath
               ? ['go']
@@ -1631,7 +1682,7 @@ async function startWatcher(
     })
     wp.on('aggregated', scheduleScan)
 
-    wp.watch({ directories: [dir], startTime: 0 })
+    wp.watch({ directories: [dir, ...appLayerDirs], startTime: 0 })
   })
 
   const clientPagesManifestPath = `/_next/${CLIENT_STATIC_FILES_PATH}/development/${DEV_CLIENT_PAGES_MANIFEST}`

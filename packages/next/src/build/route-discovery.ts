@@ -1,4 +1,8 @@
-import { join } from 'path'
+import { isAbsolute, join, relative } from 'path'
+import {
+  appLayerFileKey,
+  collectInheritedAppLayerFiles,
+} from '../lib/app-layers'
 import { createValidFileMatcher } from '../server/lib/find-page-file'
 import { recursiveReadDir } from '../lib/recursive-readdir'
 import {
@@ -151,6 +155,7 @@ export function createRelativeFilePath(
   prefix: 'pages' | 'app',
   isSrcDir: boolean
 ): string {
+  if (isAbsolute(filePath)) return filePath
   const privatePrefixRegex =
     prefix === 'pages' ? PRIVATE_PAGES_PREFIX_REGEX : PRIVATE_APP_PREFIX_REGEX
   const srcPrefix = isSrcDir ? 'src/' : ''
@@ -266,6 +271,7 @@ export async function createPagesMapping({
   pagesDir,
   appDir,
   appDirOnly,
+  inheritedFiles,
 }: {
   isDev: boolean
   pageExtensions: PageExtensions
@@ -274,6 +280,7 @@ export async function createPagesMapping({
   pagesDir: string | undefined
   appDir: string | undefined
   appDirOnly: boolean
+  inheritedFiles?: ReadonlyMap<string, string>
 }): Promise<MappedPages> {
   const isAppRoute = pagesType === 'app'
 
@@ -333,7 +340,7 @@ export async function createPagesMapping({
         )
       }
 
-      return [route, normalizedPath]
+      return [route, inheritedFiles?.get(pagePath) ?? normalizedPath]
     }
   )
 
@@ -391,6 +398,7 @@ export async function createPagesMapping({
 }
 
 export interface RouteDiscoveryOptions {
+  appLayerDirs?: string[]
   appDir?: string
   pagesDir?: string
   pageExtensions: string[]
@@ -442,6 +450,8 @@ export async function discoverRoutes(
 
   let appDirOnly = options.appDirOnly ?? (!!appDir && !pagesDir)
 
+  const inheritedFiles = new Map<string, string>()
+
   // Helper to reduce createPagesMapping boilerplate
   const mapPaths = (pagePaths: string[], pagesType: PAGE_TYPES) =>
     createPagesMapping({
@@ -452,6 +462,7 @@ export async function discoverRoutes(
       pagesDir,
       appDir,
       appDirOnly,
+      inheritedFiles: pagesType === PAGE_TYPES.APP ? inheritedFiles : undefined,
     })
 
   // Helper to apply debugBuildPaths filtering
@@ -537,6 +548,37 @@ export async function discoverRoutes(
       appPaths = result.appPaths
       layoutPaths = result.layoutPaths
       defaultPaths = result.defaultPaths
+
+      if (options.appLayerDirs?.length) {
+        const layerFiles = await Promise.all(
+          options.appLayerDirs.map(
+            async (layerDir) =>
+              [
+                layerDir,
+                await recursiveReadDir(layerDir, {
+                  ignorePartFilter: (part) => part.startsWith('_'),
+                  pathnameFilter: (file) =>
+                    Boolean(
+                      appLayerFileKey(relative(layerDir, file), pageExtensions)
+                    ),
+                }),
+              ] as const
+          )
+        )
+        const inherited = collectInheritedAppLayerFiles(
+          [...appPaths, ...layoutPaths],
+          layerFiles,
+          pageExtensions
+        )
+        for (const [file, { relativePath }] of inherited) {
+          inheritedFiles.set(relativePath, file)
+          if (validFileMatcher.isAppLayoutPage(relativePath)) {
+            layoutPaths.push(relativePath)
+          } else {
+            appPaths.push(relativePath)
+          }
+        }
+      }
 
       if (debugBuildPaths) {
         appPaths = applyDebugFilter(appPaths, debugBuildPaths.app)

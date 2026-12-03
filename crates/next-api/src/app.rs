@@ -184,6 +184,7 @@ impl AppProject {
         let conf = self.project.next_config();
         get_entrypoints(
             self.app_dir.clone(),
+            conf.app_layers(),
             conf.page_extensions(),
             conf.is_global_not_found_enabled(),
             conf.explicit_parallel_route_children(),

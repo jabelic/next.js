@@ -10,6 +10,7 @@ import { PHASE_PRODUCTION_BUILD } from '../shared/lib/constants'
 import { getProjectDir } from '../lib/get-project-dir'
 import { warnMissingReactDependencies } from '../lib/warn-missing-react-dependencies'
 import { findPagesDir } from '../lib/find-pages-dir'
+import { resolveAppLayerDirs } from '../lib/app-layers'
 import { verifyAndRunTypeScript } from '../lib/verify-typescript-setup'
 import { discoverRoutes } from '../build/route-discovery'
 import { parseBundlerArgs } from '../lib/bundler'
@@ -81,6 +82,7 @@ const nextTypegen = async (options: NextTypegenOptions, directory?: string) => {
     layoutRoutes,
     slots,
   } = await discoverRoutes({
+    appLayerDirs: resolveAppLayerDirs(nextConfig, baseDir, appDir),
     appDir: appDir || undefined,
     pagesDir: pagesDir || undefined,
     pageExtensions: nextConfig.pageExtensions,

@@ -1095,6 +1095,7 @@ fn resolve_css_chunking_algorithm(
 pub struct ExperimentalConfig {
     // all fields should be private and access should be wrapped within a turbo-tasks function
     // Otherwise changing ExperimentalConfig will lead to invalidating all tasks accessing it.
+    app_layers: Option<Vec<RcStr>>,
     allowed_revalidate_header_keys: Option<Vec<RcStr>>,
     client_router_filter: Option<bool>,
     /// decimal for percent for possible false positives e.g. 0.01 for 10%
@@ -1970,6 +1971,11 @@ impl NextConfig {
     #[turbo_tasks::function]
     pub fn image_config(&self) -> Vc<ImageConfig> {
         self.images.clone().cell()
+    }
+
+    #[turbo_tasks::function]
+    pub fn app_layers(&self) -> Vc<Vec<RcStr>> {
+        Vc::cell(self.experimental.app_layers.clone().unwrap_or_default())
     }
 
     #[turbo_tasks::function]

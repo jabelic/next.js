@@ -944,6 +944,21 @@ function bindingToApi(
       nextConfigSerializable.distDirRoot
     )
 
+    if (nextConfig.experimental.appLayers?.length) {
+      const { findPagesDir } =
+        require('../../lib/find-pages-dir') as typeof import('../../lib/find-pages-dir')
+      const { resolveAppLayerDirs } =
+        require('../../lib/app-layers') as typeof import('../../lib/app-layers')
+      const { appDir } = findPagesDir(projectPath)
+      const layers = resolveAppLayerDirs(nextConfig, projectPath, appDir)
+      nextConfigSerializable.experimental = {
+        ...nextConfig.experimental,
+        appLayers: layers.map((layer) =>
+          normalizePathOnWindows(path.relative(appDir!, layer))
+        ),
+      }
+    }
+
     // loaderFile is an absolute path, we need it to be relative for turbopack.
     if (nextConfigSerializable.images.loaderFile) {
       nextConfigSerializable.images = {
